@@ -1,6 +1,6 @@
 # s3d Smart Autopilot
 
-English | [Українська](README.ua.md) | [Русский](README_RU.md)
+English | [Українська](README.ua.md) | [Русский](README.ru.md)
 
 A fork of [SiaFoundation/s3d](https://github.com/SiaFoundation/s3d), the S3-compatible gateway for Sia, designed to work together with **indexd Smart Autopilot**.
 
