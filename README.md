@@ -1,6 +1,6 @@
 # s3d Smart Autopilot
 
-English | [Українська](README.ua.md) | [Русский](README.ru.md)
+English | [Українська](README.ua.md) | [Русский](README_RU.md)
 
 A fork of [SiaFoundation/s3d](https://github.com/SiaFoundation/s3d), the S3-compatible gateway for Sia, designed to work together with **indexd Smart Autopilot**.
 
@@ -30,23 +30,25 @@ The responsibilities are deliberately separated. `indexd` provides policy values
 
 | Parameter | Value |
 |---|---|
-| Release | `v0.3.2-rc.1` |
-| Build version | `v0.3.2-rc.1` (commit `75de75a`) |
+| Release | `v0.3.3-rc.1` |
+| Build version | `v0.3.3-rc.1` (commit `33c6b3f`) |
 | Upstream base | `s3d v0.3.0` (merged into the fork on the Go SDK); previous base `s3d v0.2.1` |
-| Client library | our `sia-storage-go` fork, branch `next/host-errors`, commit `007f415` (on top of `f9961f7`) |
-| Compatible indexer | `indexd Smart Autopilot v0.4.1-rc.1` |
-| Previous release | `v0.3.1-rc.1` |
+| Client library | our `sia-storage-go` fork, branch `next/host-errors`, commit `6481302` (on top of `007f415`, which is on top of `f9961f7`) |
+| Compatible indexer | `indexd Smart Autopilot v0.4.2-rc.1` |
+| Previous release | `v0.3.2-rc.1` |
 
-For custom redundancy policies, transfer limits, Performance scoring, Smart placement, spending reports and the host work share report, use a compatible `indexd Smart Autopilot` release. With upstream `indexd` the standard behavior applies; if the indexer does not support `/hosts/speed` or `/hosts/usage`, sending is switched off automatically until restart.
+For custom redundancy policies, transfer limits, Performance scoring, Smart placement, spending reports and the host work share report, use a compatible `indexd Smart Autopilot` release; the host speed by busy time (`busyUs`) and the `smart` mode need `v0.4.2-rc.1`. With upstream `indexd` the standard behavior applies; if the indexer does not support `/hosts/speed` or `/hosts/usage`, sending is switched off automatically until restart.
 
-## What's new in v0.3.2-rc.1
+## What's new in v0.3.3-rc.1
 
-- **Merge of upstream `s3d v0.3.0`** on the Go SDK: scheduled snapshots, object lock, checksums, bucket policies, tags, POST Object, user and key management through the admin API (details below).
-- **Database:** migrations 13 → 20, forward-only. Rolling back to the previous exe requires restoring `s3d.db` from a backup (see "Updating").
-- Fixed a defect: `WithUploadProgress` used one shared observer for several uploads.
-- Our features from `v0.3.1-rc.1` (write modes, buffers, summaries of host attempts and errors) are unchanged.
+- **Host speed measurements with `busyUs`.** Each speed measurement goes to indexd together with the host busy time (a union of the transfer intervals; overlaps are counted once). Without this field indexd `v0.4.2-rc.1` cannot compute the host speed: measurements without `busyUs` do not count. **s3d `v0.3.2-rc.1` does not send this field, so update indexd and s3d together.**
+- **Modes `original` and `smart`** for writing (`uploadMode`) and reading (`downloadMode`). The default is `original`: the fork works as before. `smart` switches on our write planner and the read order by the indexd Autopilot Mode.
+- **The `auto` write planner** (in `smart` mode): "lagging host and helper" pairs, switching between the regular mode and pairs by the measured speed, helpers only from healthy hosts.
+- **Reads by the indexd Autopilot Mode** in `smart` mode: the order and the number of initial reads are set by indexd (`Original`, `Shadow`, `Active`), the `download` source in the log.
+- **The `sia-storage-go` library:** a write plan per slab, reads that follow the plan (`PlanRead`, `PrioritizeRead`), the `WithOriginalReads` option for `original` mode.
+- The features of upstream `s3d v0.3.0` and our earlier features (counting host attempts and errors, buffers, shard write modes) are kept.
 
-Details, the list of files with hashes and the update procedure: the release notes [s3d Smart Autopilot v0.3.2-rc.1](https://github.com/MainQuestion/s3d-smart-autopilot/releases/tag/v0.3.2-rc.1).
+Details, the list of files with hashes and the update procedure: the release notes [s3d Smart Autopilot v0.3.3-rc.1](https://github.com/MainQuestion/s3d-smart-autopilot/releases/tag/v0.3.3-rc.1).
 
 ## Implemented features
 
@@ -64,6 +66,46 @@ The list is compiled from the upstream commit list between `v0.2.1` and `v0.3.0`
 - Automatic object flush at a configurable interval, parallel pinning of uploaded objects, the upload rate is derived from shard progress.
 
 **Not carried over** (needs the Rust SDK): registration from the environment (`-env`) and pre-authorized keys in login.
+
+### Modes `original` and `smart`
+
+The keys `sia.uploadMode` and `sia.downloadMode`: `original` or `smart`; an empty value means `original`. The parameters of both modes are in the file at the same time, and the block of the selected mode is applied; no rebuild is needed.
+
+| Parameter | `original` | `smart` |
+|---|---|---|
+| `uploadThreads` | 4 | 1 |
+| `uploadRacing` (races) | on | off |
+| `uploadAttemptTimeoutSeconds` | 0 (SDK, 90 s) | 30 |
+| `uploadMaxBufferedSlabs` | 0 (SDK) | 4 |
+| write planner | none | `auto` |
+| reads | SDK order (`Prioritize`), regardless of the Autopilot Mode | `PrioritizeRead` by the indexd Autopilot Mode, the `download` source in the log |
+
+An example `s3d.yml` section:
+
+```yaml
+sia:
+    uploadMode: smart            # original | smart
+    upload:
+        original:
+            uploadThreads: 4
+        smart:
+            uploadThreads: 1
+            uploadAttemptTimeoutSeconds: 30
+            uploadMaxBufferedSlabs: 4
+            placement:
+                slowRatio: 0.5
+                pairShareStep: 1.0
+    downloadMode: smart          # original | smart
+    download:
+        original: {}
+        smart: {}
+```
+
+- The order of a parameter value: a flat key (if it is in the file) → the block of the selected mode → the mode default. The flat keys `uploadThreads`, `uploadRacing`, `uploadAttemptTimeoutSeconds`, `uploadMaxBufferedSlabs`, `uploadHedgeBudget`, `downloadMaxBufferedChunks` are still accepted and override the block. The startup line shows the source of every value.
+- **A file without the new keys:** the `original` mode, everything works as in `v0.3.2-rc.1`.
+- The other planner parameters (the helper share, the speed source, the minimum number of samples, the pair stability threshold, the share limits) are constants with the previous values and are not exposed in the config; the pair share step default in `smart` is 1.0.
+- The keys `sia.uploadPlacement` and `sia.uploadPlacement*`, which appeared only in test builds, are no longer supported: they are ignored with a warning in the log and on stdout. If your config had `uploadPlacement: auto`, set `uploadMode: smart`. These keys were not in public releases.
+- The `s3d config` wizard writes `uploadMode: original` and `downloadMode: original`.
 
 ### Network write modes
 
@@ -117,8 +159,16 @@ The mode and the Smart Overall of the hosts arrive with the host list from `inde
 - `Original`: the host order is as before.
 - `Smart Shadow`: the order is as before; the order Smart would have chosen is only logged.
 - `Smart Active`: new sectors are written to the hosts with the highest Smart Overall, strictly in this order (equal scores in random order). A host with recent failures is skipped and the next one in order is taken; a host without a score goes last.
-- Reading and downloading do not change. `indexd` without these fields works as `Original`.
+- With `downloadMode: original` (the default) reading and downloading do not change; with `downloadMode: smart` the read order is set by the indexd Autopilot Mode (see "Modes `original` and `smart`"). `indexd` without these fields works as `Original`.
 - `s3d` writes its own `smart-autopilot.log` next to its data: a `smart placement mode` line when the mode is first received or changes, and a `smart placement` line for each upload operation (mode, slabs, shards, chosen hosts, hosts Smart would have chosen, match, hosts without a score). Identical entries are not repeated, and an entry is written at least once every 30 minutes.
+
+### Write planner `auto` (the `smart` mode)
+
+- The planner builds a write plan per slab: for a slow host a helper is chosen, and the writing is divided between the pair by the measured speed (the speed source is indexd; with too few measurements the regular choice applies).
+- An automaton switches writing between the regular mode and pairs: the speed baseline is taken in the first window of the regular mode, pairs are entered by the lagging host, the gain is checked at the 5th minute (threshold 1.5 of the baseline), a repeat trial every 12 minutes; a host without a baseline is rated as in the first window.
+- Failing hosts never become helpers; a pair is kept while the helper's error rate is low.
+- Pairs are used only when indexd is in `Smart Active`.
+- `smart-autopilot.log` has the lines `write planning mode` (switches and reasons) and `write planning speeds` (speeds, measurements, concurrency, errors by class, counters of writes and choices per period); `s3d status` shows the `auto` state.
 
 ### Transfer measurements for Performance (G2)
 
@@ -126,6 +176,7 @@ The mode and the Smart Overall of the hosts arrive with the host list from `inde
 
 - the public SDK callbacks `WithUploadProgress` and `WithDownloadProgress` are used for uploads and downloads;
 - each measurement contains the host, the transfer size and the transfer time;
+- each measurement also carries the host busy time (`busyUs`): a union of the transfer intervals, overlaps are counted once; indexd `v0.4.2-rc.1` computes the host speed from it (`s3d v0.3.2-rc.1` did not send this field);
 - measurements are sent through `POST /hosts/speed`;
 - the transfer handlers only queue measurements and do not wait for the indexer's answer;
 - background sending runs once a minute or when 500 measurements have accumulated, in batches of up to 1000;
@@ -151,11 +202,13 @@ For each host and direction (read or write) `s3d` counts attempts and their outc
 
 ### Client library changes
 
-`s3d` embeds our `sia-storage-go` branch (`next/host-errors`, commit `007f415` on top of `f9961f7`) with three changes:
+`s3d` embeds our `sia-storage-go` branch (`next/host-errors`, commit `6481302` on top of `007f415`, which is on top of `f9961f7`) with these changes:
 
 - transfer attempt events (success, timeout, cancellation, loss, connection failure, host error) are passed to the application;
 - the `ConnectError` type distinguishes a failure to connect to a host from errors after the connection is established;
-- upload improvements on which the write modes above rely.
+- upload improvements on which the write modes above rely;
+- `WithWritePlanning`: an optional write plan per slab (a planned host that refuses a write is handed back to the regular choice);
+- reads: `PrioritizeRead(slabHosts, k)` instead of `Prioritize`, `WithOriginalReads` for the `original` mode, `PlanRead` with the number of initial reads supplied by the provider.
 
 ### Compatibility with upstream indexd
 
@@ -163,7 +216,7 @@ If the indexer does not accept `POST /hosts/speed` or `POST /hosts/usage` and re
 
 ### Status and version
 
-- `s3d status` shows **Redundancy**, **Limits**, information about transfer measurements, the **Host usage** section (reports sent, queued, dropped, last success), the **Attempts counted** and **Host errors** lines broken down by host and direction, as well as the buffer values and write attempts.
+- `s3d status` shows **Redundancy**, **Limits**, information about transfer measurements, the **Host usage** section (reports sent, queued, dropped, last success), the **Attempts counted** and **Host errors** lines broken down by host and direction, as well as the buffer values, the write attempts, the `Upload mode` and `Download mode` and the `Placement` (planner) description.
 - The build version is shown in the startup logs and by the `s3d version` command.
 
 ## Building from source
@@ -181,7 +234,7 @@ Run from the s3d working directory:
 pwsh -File scripts\build-fork.ps1
 ```
 
-The executable is created as `dist\s3d-<version>.exe`. For a release build pass the release version: `pwsh -File scripts\build-fork.ps1 -ReleaseVersion v0.3.2-rc.1` (a working tree with uncommitted changes is rejected). Other paths to `indexd` and `sia-storage-go` are set with the `-IndexdRepo` and `-SdkRepo` parameters.
+The executable is created as `dist\s3d-<version>.exe`. For a release build pass the release version: `pwsh -File scripts\build-fork.ps1 -ReleaseVersion v0.3.3-rc.1` (a working tree with uncommitted changes is rejected). Other paths to `indexd` and `sia-storage-go` are set with the `-IndexdRepo` and `-SdkRepo` parameters.
 
 The fork uses a local replacement in `go.mod`:
 
@@ -193,9 +246,9 @@ Before building, place compatible working repositories of `s3d` and `indexd` in 
 
 ## Updating
 
-1. First update `indexd` to `indexd Smart Autopilot v0.4.1-rc.1`.
+1. First update `indexd` to `indexd Smart Autopilot v0.4.2-rc.1` (the host speed is computed from `busyUs`).
 2. Stop `s3d` and back up `s3d.exe`, `s3d.yml` and the data directory, **including `s3d.db` (and `s3d.db-wal`, `s3d.db-shm` if present)**. If `s3d` runs as a service with dependent services (for example a disk mount through rclone), stop and start them in the right order: `s3d` first, then the dependent ones.
-3. Replace the executable and start `s3d`. There are no new mandatory settings; the old `s3d.yml` works as is. The log should show the database migrations (13 → 20) and a clean start.
+3. Replace the executable and start `s3d`. There are no new mandatory settings; the old `s3d.yml` works as is (the modes default to `original`). By the list of commits there are no `s3d` database migrations in this release; when updating from a version older than `v0.3.2-rc.1` the migrations 13 → 20 are applied. To switch on the planner and Smart reads, set `uploadMode: smart` and/or `downloadMode: smart` (see "Modes `original` and `smart`"); remove the `uploadPlacement*` keys of test builds.
 4. Check the startup log and run `s3d version` and `s3d status`.
 5. **`s3d` follows the `indexd` mode.** If `indexd` is in `Smart Active`, the new `s3d` starts placing by Smart Overall within 10 minutes. To look first, switch `indexd` to `Smart Shadow` before starting `s3d`, check `smart-autopilot.log`, then switch to `Smart Active`.
 6. After the first uploads or downloads through `s3d`, the measurements and usage reports reach `indexd`, and Performance is recomputed in the next cycle (up to 10 minutes).
@@ -207,7 +260,7 @@ Always back up the data directory before updating.
 ## Known limitations
 
 - This release candidate has been tested on two Windows machines.
-- **Not verified:** the s3-tests suite (tox), `snapshots restore`, scheduled snapshots on live data, object lock, bucket tags and policies, multipart upload with checksums, the behavior of `uploadHedgeBudget` under load.
+- **Not verified:** the s3-tests suite (tox), `snapshots restore`, scheduled snapshots on live data, object lock, bucket tags and policies, multipart upload with checksums, the behavior of `uploadHedgeBudget` under load; the 12-minute cycle and the baseline correction of the `auto` planner on a long upload; `smart` reads with `Autopilot Mode: Shadow` under long load.
 - Our changes are based on `sia-storage-go` (`f9961f7`). In upstream `s3d v0.3.0` the transport engine was replaced with Rust (`sia-sdk-rs` through cgo), and our patches do not carry over to it (which is why `-env` and pre-authorized keys are not carried over): as long as we stay on the Go SDK, updating the library is not possible without rework.
 - The write modes were tuned on one system of three hosts; results may differ on other configurations.
 - The mode and scores are refreshed together with the host list (up to 10 minutes after a change).
@@ -219,6 +272,8 @@ Always back up the data directory before updating.
 - Transfer limits are upper estimates. Retries, parallel requests to slow shards and the completion of the last slab can increase the actual traffic.
 - `s3d` first accepts the file and sends it to the hosts afterwards; a client speed limit (for example rclone `--bwlimit`) applies only to the leg up to `s3d`.
 - Moving or renaming an object through S3 copy + delete may download the object data from Sia. This behavior has not been investigated yet.
+- The `auto` planner evaluates the pair gain on the first 5-minute section, where the shares are still being tuned, so pairs can be underestimated on short uploads.
+- The `smart` mode and the host speed measuring need the fork's `indexd Smart Autopilot v0.4.2-rc.1`; with upstream `indexd` the standard behavior applies.
 
 ## Project direction
 
